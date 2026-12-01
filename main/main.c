@@ -13,15 +13,27 @@
 #include "freertos/event_groups.h"
 #include "freertos/task.h"
 
-#include "credentials.h"
+#include "esp_crt_bundle.h"
+#include "esp_https_ota.h"
+#include "esp_system.h"
+
+#include "esp_ota_ops.h"
+
+#include "wifi_provisioning/manager.h"
+#include "wifi_provisioning/scheme_ble.h"
+
+#include "esp_app_desc.h"
 
 #define WIFI_CONNECTED_BIT BIT0
+
+#define FIRMWARE_URL \
+    "https://github.com/wangdetash/ChristmasLightController/releases/download/v1.0.1/Christmas_light_controller.bin"
 
 /* Change these to match your board and LED wiring. */
 #define BLINK_GPIO_BOARD GPIO_NUM_2
 #define BLINK_GPIO_PIN1 GPIO_NUM_5
 #define LED_ON_LEVEL 1
-#define BLINK_INTERVAL_MS 500
+#define BLINK_INTERVAL_MS 250
 
 static const char *TAG = "christmas_controller";
 static EventGroupHandle_t s_wifi_event_group;
@@ -33,11 +45,19 @@ static void wifi_event_handler(void *arg,
                                void *event_data)
 {
     (void)arg;
-
-    if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
-        ESP_ERROR_CHECK(esp_wifi_connect());
+    if (event_base == WIFI_PROV_EVENT && event_id == WIFI_PROV_END) {
+        ESP_LOGI(TAG, "Provisioning completed");
+        wifi_prov_mgr_deinit();
+    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
+        esp_err_t err = esp_wifi_connect();
+        if (err == ESP_ERR_WIFI_SSID) {
+            ESP_LOGI(TAG, "No saved SSID; waiting for provisioning");
+        } else if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Wi-Fi connect failed: %s", esp_err_to_name(err));
+        }
     } else if (event_base == WIFI_EVENT &&
                event_id == WIFI_EVENT_STA_DISCONNECTED) {
+        xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
         ESP_LOGW(TAG, "Wi-Fi disconnected; retrying");
         esp_wifi_connect();
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
@@ -55,10 +75,11 @@ static void wifi_init_sta(void)
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
+
     esp_netif_create_default_wifi_sta();
 
-    wifi_init_config_t wifi_init_config = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&wifi_init_config));
+    wifi_init_config_t wifi_config = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&wifi_config));
 
     ESP_ERROR_CHECK(esp_event_handler_register(
         WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL));
@@ -66,18 +87,136 @@ static void wifi_init_sta(void)
     ESP_ERROR_CHECK(esp_event_handler_register(
         IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, NULL));
 
-    wifi_config_t wifi_config = {0};
+    wifi_prov_mgr_config_t prov_config = {
+        .scheme = wifi_prov_scheme_ble,
+        .scheme_event_handler =
+            WIFI_PROV_SCHEME_BLE_EVENT_HANDLER_FREE_BTDM,
+    };
 
-    strlcpy((char *)wifi_config.sta.ssid,
-            WIFI_SSID, sizeof(wifi_config.sta.ssid));
-    strlcpy((char *)wifi_config.sta.password,
-            WIFI_PASSWORD, sizeof(wifi_config.sta.password));
+    ESP_ERROR_CHECK(esp_event_handler_register(
+    WIFI_PROV_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL));
 
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
-    ESP_ERROR_CHECK(esp_wifi_start());
+    ESP_ERROR_CHECK(wifi_prov_mgr_init(prov_config));
+
+    bool provisioned = false;
+    ESP_ERROR_CHECK(wifi_prov_mgr_is_provisioned(&provisioned));
+
+    if (!provisioned) {
+        const char *service_name = "ChristmasLight";
+        const char *proof_of_possession = "christmas-test";
+
+        ESP_LOGI(TAG, "Starting BLE provisioning");
+
+        ESP_ERROR_CHECK(wifi_prov_mgr_start_provisioning(
+            WIFI_PROV_SECURITY_1,
+            proof_of_possession,
+            service_name,
+            NULL));
+    } else {
+        ESP_LOGI(TAG, "Wi-Fi credentials already provisioned");
+
+        wifi_prov_mgr_deinit();
+
+        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+        ESP_ERROR_CHECK(esp_wifi_start());
+    }
 }
 
+static void perform_fota(const char *firmware_url)
+{
+    esp_http_client_config_t http_config = {
+        .url = firmware_url,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 30000,
+        .buffer_size_tx = 4096,
+    };
+
+    esp_https_ota_config_t ota_config = {
+        .http_config = &http_config,
+    };
+
+    esp_https_ota_handle_t ota_handle = NULL;
+
+    ESP_LOGI(TAG, "Checking firmware at %s", firmware_url);
+    ESP_LOGI(TAG, "OTA HTTP TX buffer: %d bytes", http_config.buffer_size_tx);
+    esp_err_t err = esp_https_ota_begin(&ota_config, &ota_handle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Could not start OTA: %s", esp_err_to_name(err));
+        return;
+    }
+
+    esp_app_desc_t candidate = {0};
+
+    err = esp_https_ota_get_img_desc(ota_handle, &candidate);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Could not read firmware information: %s",
+                 esp_err_to_name(err));
+        esp_https_ota_abort(ota_handle);
+        return;
+    }
+
+    const esp_app_desc_t *running = esp_app_get_description();
+
+    ESP_LOGI(TAG, "Running version: %s", running->version);
+    ESP_LOGI(TAG, "Available version: %s", candidate.version);
+
+    if (strncmp(candidate.project_name, running->project_name,
+                sizeof(candidate.project_name)) != 0) {
+        ESP_LOGE(TAG, "Firmware belongs to a different project");
+        esp_https_ota_abort(ota_handle);
+        return;
+    }
+
+    if (strncmp(candidate.version, running->version,
+                sizeof(candidate.version)) == 0) {
+        ESP_LOGI(TAG, "This firmware version is already installed");
+        esp_https_ota_abort(ota_handle);
+        return;
+    }
+
+    ESP_LOGI(TAG, "Downloading firmware");
+
+    do {
+        err = esp_https_ota_perform(ota_handle);
+    } while (err == ESP_ERR_HTTPS_OTA_IN_PROGRESS);
+
+    if (err != ESP_OK || !esp_https_ota_is_complete_data_received(ota_handle)) {
+        ESP_LOGE(TAG, "Firmware download failed or was incomplete: %s",
+                 esp_err_to_name(err));
+        esp_https_ota_abort(ota_handle);
+        return;
+    }
+
+    err = esp_https_ota_finish(ota_handle);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "Update installed. Restarting...");
+        esp_restart();
+    } else {
+        ESP_LOGE(TAG, "Could not finish OTA: %s", esp_err_to_name(err));
+    }
+}
+
+static void confirm_running_firmware(void)
+{
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t state;
+
+    if (running == NULL) {
+        ESP_LOGE(TAG, "Could not identify the running partition");
+        return;
+    }
+
+    if (esp_ota_get_state_partition(running, &state) == ESP_OK &&
+        state == ESP_OTA_IMG_PENDING_VERIFY) {
+        ESP_LOGI(TAG, "New firmware started; confirming it as valid");
+
+        esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to confirm firmware: %s",
+                     esp_err_to_name(err));
+        }
+    }
+}
 
 void app_main(void)
 {
@@ -100,6 +239,8 @@ void app_main(void)
     };
 
     ESP_ERROR_CHECK(gpio_config(&led_config_board));
+    
+    confirm_running_firmware();
 
     wifi_init_sta();
 
@@ -109,6 +250,8 @@ void app_main(void)
                         pdFALSE,
                         pdTRUE,
                         portMAX_DELAY);
+
+    perform_fota(FIRMWARE_URL);
 
     while (1) {
         ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_BOARD, LED_ON_LEVEL));
