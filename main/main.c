@@ -27,7 +27,7 @@
 #define WIFI_CONNECTED_BIT BIT0
 
 #define FIRMWARE_URL \
-    "https://github.com/wangdetash/ChristmasLightController/releases/download/v1.0.1/Christmas_light_controller.bin"
+    "https://github.com/wangdetash/ChristmasLightController/releases/latest/download/Christmas_light_controller.bin"
 
 /* Change these to match your board and LED wiring. */
 #define BLINK_GPIO_BOARD GPIO_NUM_2
