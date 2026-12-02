@@ -40,7 +40,9 @@
 #define BLINK_GPIO_PIN3 GPIO_NUM_19
 #define LED_ON_LEVEL 1
 #define LED_OFF_LEVEL (!LED_ON_LEVEL)
-#define BLINK_INTERVAL_MS 250
+#define LIGHTS_ON_MINUTE (18 * 60 + 00)
+#define LIGHTS_OFF_MINUTE (24 * 60 + 00)
+#define SCHEDULE_CHECK_INTERVAL_MS 1000
 
 static const char *TAG = "christmas_controller";
 static EventGroupHandle_t s_wifi_event_group;
@@ -251,18 +253,49 @@ static void initialize_time(void)
     ESP_LOGI(TAG, "NTP time synchronized");
 }
 
-static void print_current_time(void)
+static void set_lights(bool on)
 {
-    time_t now;
-    struct tm local_time;
-    char formatted[64];
+    const int level = on ? LED_ON_LEVEL : LED_OFF_LEVEL;
+    ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_BOARD, level));
+    ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_PIN1, level));
+    ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_PIN2, level));
+    ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_PIN3, level));
+}
 
-    time(&now);
-    localtime_r(&now, &local_time);
-    strftime(formatted, sizeof(formatted),
-             "%Y-%m-%d %H:%M:%S %Z", &local_time);
+static void light_schedule_task(void *arg)
+{
+    (void)arg;
+    bool lights_on = false;
+    ESP_LOGI(TAG, "Daily schedule: ON 18:00, OFF 23:00 IST");
 
-    ESP_LOGI(TAG, "Current IST time: %s", formatted);
+    // This task is started only after the first successful NTP sync.
+    // Reevaluate the interval so booting mid-schedule and NTP corrections work.
+    while (1) {
+        time_t now = time(NULL);
+        struct tm local_time;
+        bool should_be_on = false;
+
+        if (now != (time_t)-1 && localtime_r(&now, &local_time) != NULL) {
+            const int minute = local_time.tm_hour * 60 + local_time.tm_min;
+           
+            should_be_on = minute >= LIGHTS_ON_MINUTE &&
+                           minute < LIGHTS_OFF_MINUTE;
+            char formatted[64];
+            strftime(formatted, sizeof(formatted),
+                     "%Y-%m-%d %H:%M:%S %Z", &local_time);
+            ESP_LOGI(TAG, "Current IST time: %s", formatted);
+        } else {
+            ESP_LOGW(TAG, "Cannot read current time; keeping lights OFF");
+        }
+
+        if (should_be_on != lights_on) {
+            set_lights(should_be_on);
+            lights_on = should_be_on;
+            ESP_LOGI(TAG, "Scheduled lights %s", lights_on ? "ON" : "OFF");
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(SCHEDULE_CHECK_INTERVAL_MS));
+    }
 }
 
 void app_main(void)
@@ -287,10 +320,7 @@ void app_main(void)
     };
 
     // Preload OFF before enabling the output drivers.
-    ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_BOARD, LED_OFF_LEVEL));
-    ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_PIN1, LED_OFF_LEVEL));
-    ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_PIN2, LED_OFF_LEVEL));
-    ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_PIN3, LED_OFF_LEVEL));
+    set_lights(false);
 
     ESP_ERROR_CHECK(gpio_config(&led_config_board));
     
@@ -306,12 +336,11 @@ void app_main(void)
                         portMAX_DELAY);
 
     initialize_time();
-    print_current_time();
-    perform_fota(FIRMWARE_URL);
-    
-    // Keep lights OFF until scheduling is implemented.
-   while (1) {
-    vTaskDelay(pdMS_TO_TICKS(1000));
-        print_current_time();
+    // Keep scheduling active even while the OTA request is in progress.
+    if (xTaskCreate(light_schedule_task, "light_schedule", 4096, NULL,
+                    5, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Could not start light scheduler; lights remain OFF");
+        return;
     }
+    perform_fota(FIRMWARE_URL);
 }
