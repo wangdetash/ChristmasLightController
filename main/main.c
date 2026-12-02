@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include "esp_netif_sntp.h"
+#include "light_control.h"
 
 #define WIFI_CONNECTED_BIT BIT0
 
@@ -42,7 +43,6 @@
 #define LED_OFF_LEVEL (!LED_ON_LEVEL)
 #define LIGHTS_ON_MINUTE (18 * 60 + 00)
 #define LIGHTS_OFF_MINUTE (24 * 60 + 00)
-#define SCHEDULE_CHECK_INTERVAL_MS 1000
 
 static const char *TAG = "christmas_controller";
 static EventGroupHandle_t s_wifi_event_group;
@@ -73,6 +73,7 @@ static void wifi_event_handler(void *arg,
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
 
         ESP_LOGI(TAG, "Connected. IP address: " IPSTR, IP2STR(&event->ip_info.ip));
+        ESP_LOGI(TAG, "Open light controls: http://" IPSTR "/", IP2STR(&event->ip_info.ip));
         xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
     }
 }
@@ -262,42 +263,6 @@ static void set_lights(bool on)
     ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_PIN3, level));
 }
 
-static void light_schedule_task(void *arg)
-{
-    (void)arg;
-    bool lights_on = false;
-    ESP_LOGI(TAG, "Daily schedule: ON 18:00, OFF 23:00 IST");
-
-    // This task is started only after the first successful NTP sync.
-    // Reevaluate the interval so booting mid-schedule and NTP corrections work.
-    while (1) {
-        time_t now = time(NULL);
-        struct tm local_time;
-        bool should_be_on = false;
-
-        if (now != (time_t)-1 && localtime_r(&now, &local_time) != NULL) {
-            const int minute = local_time.tm_hour * 60 + local_time.tm_min;
-           
-            should_be_on = minute >= LIGHTS_ON_MINUTE &&
-                           minute < LIGHTS_OFF_MINUTE;
-            char formatted[64];
-            strftime(formatted, sizeof(formatted),
-                     "%Y-%m-%d %H:%M:%S %Z", &local_time);
-            ESP_LOGI(TAG, "Current IST time: %s", formatted);
-        } else {
-            ESP_LOGW(TAG, "Cannot read current time; keeping lights OFF");
-        }
-
-        if (should_be_on != lights_on) {
-            set_lights(should_be_on);
-            lights_on = should_be_on;
-            ESP_LOGI(TAG, "Scheduled lights %s", lights_on ? "ON" : "OFF");
-        }
-
-        vTaskDelay(pdMS_TO_TICKS(SCHEDULE_CHECK_INTERVAL_MS));
-    }
-}
-
 void app_main(void)
 {
 
@@ -335,12 +300,8 @@ void app_main(void)
                         pdTRUE,
                         portMAX_DELAY);
 
+    ESP_ERROR_CHECK(light_control_start(set_lights, LIGHTS_ON_MINUTE, LIGHTS_OFF_MINUTE));
     initialize_time();
-    // Keep scheduling active even while the OTA request is in progress.
-    if (xTaskCreate(light_schedule_task, "light_schedule", 4096, NULL,
-                    5, NULL) != pdPASS) {
-        ESP_LOGE(TAG, "Could not start light scheduler; lights remain OFF");
-        return;
-    }
+    light_control_time_ready();
     perform_fota(FIRMWARE_URL);
 }

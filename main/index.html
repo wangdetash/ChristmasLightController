@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Christmas lights</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#101d23;color:#edf5ef}*{box-sizing:border-box}body{max-width:660px;margin:auto;padding:36px 20px}h1{font-size:32px;margin:8px 0}h2{font-size:20px;margin-top:0}.eyebrow{color:#a8cdbb;text-transform:uppercase;letter-spacing:2px;font-size:12px}.card{background:#1a2c34;border:1px solid #354950;border-radius:18px;padding:24px;margin:18px 0}.row{display:flex;justify-content:space-between;align-items:center;gap:18px}.muted,small{color:#b6c8cf;line-height:1.6}.clock{font-size:22px;font-variant-numeric:tabular-nums}strong{color:#b2edcb}.fields{display:flex;gap:20px;margin:24px 0}.fields label{flex:1}input[type=time]{display:block;width:100%;font:inherit;padding:12px;margin-top:8px;background:#101d23;color:inherit;border:1px solid #6f858d;border-radius:9px}button{background:#b2edcb;color:#10271b;border:0;border-radius:10px;padding:12px 18px;font:inherit;font-weight:600;cursor:pointer}button.secondary{background:#344c57;color:#edf5ef}button:disabled,input:disabled{opacity:.5;cursor:not-allowed}.switch{display:flex;align-items:center;gap:12px}.switch input{width:48px;height:28px;accent-color:#b2edcb}#message{min-height:24px;color:#b2edcb}#message.error{color:#ffb9b9}.badge{background:#101d23;border-radius:20px;padding:7px 12px;font-size:13px}footer{font-size:13px;line-height:1.6;color:#b6c8cf}
+</style>
+<header><div class="eyebrow">Home lighting</div><h1>Christmas lights</h1><p class="muted">A little light, right on time.</p></header>
+<main>
+<section class="card"><div class="row"><h2>Controller</h2><span id="connection" class="badge">Connecting…</span></div><p id="clock" class="clock">Waiting for device…</p><small id="sync">Checking time synchronization</small><p>Lights <strong id="state">—</strong> · <span id="mode">—</span></p></section>
+<section class="card"><h2>Daily schedule</h2><p class="muted">All times are IST (UTC+05:30). Saved on this controller.</p><form id="schedule"><div class="fields"><label>Turn ON<input id="on" type="time" required disabled></label><label>Turn OFF<input id="off" type="time" required disabled></label></div><button id="save" disabled>Save schedule</button></form><p><small>Overnight schedules are supported. Matching ON and OFF times keep lights OFF in Automatic mode. Saving does not end a manual override.</small></p></section>
+<section class="card"><h2>Manual control</h2><div class="row"><label class="switch" for="toggle">Lights ON<input id="toggle" type="checkbox" role="switch" disabled></label><button id="automatic" class="secondary" disabled>Use Automatic</button></div><p class="muted">The toggle switches to Manual mode until you choose Automatic or restart. Lights stay OFF until the first NTP synchronization.</p></section>
+<p id="message" role="status" aria-live="polite"></p>
+</main><footer>Connect to the same Wi-Fi network to use this page. Controls are available to devices on your local network.</footer>
+<script>
+const $=id=>document.getElementById(id);
+let state=null,busy=false,dirty=false;
+const hhmm=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
+const minutes=value=>{const [h,m]=value.split(':').map(Number);return h*60+m;};
+function message(text,error=false){$('message').textContent=text;$('message').className=error?'error':'';}
+function render(s){state=s;$('connection').textContent='Connected';$('clock').textContent=s.time;
+ $('sync').textContent=s.synced?'NTP synchronized · internal clock running':'Waiting for NTP · outputs locked OFF';
+ $('state').textContent=s.lights_on?'ON':'OFF';$('mode').textContent=s.manual?'Manual override':'Automatic schedule';
+ if(!dirty){$('on').value=hhmm(s.on);$('off').value=hhmm(s.off);}
+ $('toggle').checked=s.lights_on;
+ for(const id of ['on','off','save','automatic'])$(id).disabled=busy;
+ $('toggle').disabled=busy||!s.synced;
+}
+async function api(path,data){const response=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(8000),...(data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})});if(!response.ok)throw new Error(await response.text());return response.json();}
+function offline(){$('connection').textContent='Unavailable';for(const id of ['toggle','automatic','save','on','off'])$(id).disabled=true;}
+async function refresh(){if(busy)return;try{const s=await api('/api/status');if(!busy)render(s);}catch(e){if(!busy)offline();}}
+async function change(path,data,success){busy=true;if(state)render(state);try{const s=await api(path,data);if(path==='/api/schedule')dirty=false;busy=false;render(s);message(success);}catch(e){busy=false;message(e.message,true);await refresh();}finally{busy=false;}}
+$('on').addEventListener('input',()=>dirty=true);$('off').addEventListener('input',()=>dirty=true);
+$('schedule').addEventListener('submit',e=>{e.preventDefault();change('/api/schedule',{on:minutes($('on').value),off:minutes($('off').value)},'Daily schedule saved.');});
+$('toggle').addEventListener('change',e=>change('/api/control',{manual:true,lights_on:e.target.checked},'Manual control applied.'));
+$('automatic').addEventListener('click',()=>change('/api/control',{manual:false,lights_on:false},'Automatic schedule resumed.'));
+async function poll(){await refresh();setTimeout(poll,2000);}poll();
+</script></html>

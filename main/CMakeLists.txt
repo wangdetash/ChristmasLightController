@@ -1,5 +1,6 @@
-idf_component_register(SRCS "main.c"
+idf_component_register(SRCS "light_control.c" "main.c"
                     INCLUDE_DIRS "."
+                    EMBED_FILES "index.html"
                     REQUIRES esp_driver_gpio
                      esp_wifi
                      esp_event
@@ -10,4 +11,6 @@ idf_component_register(SRCS "main.c"
                      mbedtls
                      wifi_provisioning
                      esp_app_format
+                     esp_http_server
+                     json
                     )
