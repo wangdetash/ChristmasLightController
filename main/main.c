@@ -24,6 +24,10 @@
 
 #include "esp_app_desc.h"
 
+#include <stdlib.h>
+#include <time.h>
+#include "esp_netif_sntp.h"
+
 #define WIFI_CONNECTED_BIT BIT0
 
 #define FIRMWARE_URL \
@@ -35,6 +39,7 @@
 #define BLINK_GPIO_PIN2 GPIO_NUM_18
 #define BLINK_GPIO_PIN3 GPIO_NUM_19
 #define LED_ON_LEVEL 1
+#define LED_OFF_LEVEL (!LED_ON_LEVEL)
 #define BLINK_INTERVAL_MS 250
 
 static const char *TAG = "christmas_controller";
@@ -220,6 +225,46 @@ static void confirm_running_firmware(void)
     }
 }
 
+static void initialize_time(void)
+{
+    // POSIX timezone notation: IST is UTC+05:30.
+    if (setenv("TZ", "IST-5:30", 1) != 0) {
+        ESP_LOGE(TAG, "Could not configure IST timezone");
+        abort();
+    }
+    tzset();
+
+    esp_sntp_config_t config =
+        ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+
+    ESP_ERROR_CHECK(esp_netif_sntp_init(&config));
+
+    ESP_LOGI(TAG, "Synchronizing with pool.ntp.org; lights remain OFF");
+    esp_err_t err;
+    while ((err = esp_netif_sntp_sync_wait(pdMS_TO_TICKS(10000))) != ESP_OK) {
+        if (err != ESP_ERR_TIMEOUT) {
+            ESP_ERROR_CHECK(err);
+        }
+        ESP_LOGW(TAG, "Waiting for NTP time; lights remain OFF...");
+    }
+
+    ESP_LOGI(TAG, "NTP time synchronized");
+}
+
+static void print_current_time(void)
+{
+    time_t now;
+    struct tm local_time;
+    char formatted[64];
+
+    time(&now);
+    localtime_r(&now, &local_time);
+    strftime(formatted, sizeof(formatted),
+             "%Y-%m-%d %H:%M:%S %Z", &local_time);
+
+    ESP_LOGI(TAG, "Current IST time: %s", formatted);
+}
+
 void app_main(void)
 {
 
@@ -241,10 +286,11 @@ void app_main(void)
         .intr_type = GPIO_INTR_DISABLE,
     };
 
-    ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_BOARD, LED_ON_LEVEL));
-    ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_PIN1, LED_ON_LEVEL));
-    ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_PIN2, LED_ON_LEVEL));
-    ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_PIN3, LED_ON_LEVEL));
+    // Preload OFF before enabling the output drivers.
+    ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_BOARD, LED_OFF_LEVEL));
+    ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_PIN1, LED_OFF_LEVEL));
+    ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_PIN2, LED_OFF_LEVEL));
+    ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_PIN3, LED_OFF_LEVEL));
 
     ESP_ERROR_CHECK(gpio_config(&led_config_board));
     
@@ -259,7 +305,13 @@ void app_main(void)
                         pdTRUE,
                         portMAX_DELAY);
 
+    initialize_time();
+    print_current_time();
     perform_fota(FIRMWARE_URL);
     
-    while(1);
+    // Keep lights OFF until scheduling is implemented.
+   while (1) {
+    vTaskDelay(pdMS_TO_TICKS(1000));
+        print_current_time();
+    }
 }
