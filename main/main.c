@@ -39,6 +39,7 @@
 #define BLINK_GPIO_PIN1 GPIO_NUM_5
 #define BLINK_GPIO_PIN2 GPIO_NUM_18
 #define BLINK_GPIO_PIN3 GPIO_NUM_19
+#define BLINK_GPIO_PIN4 GPIO_NUM_21
 #define LED_ON_LEVEL 1
 #define LED_OFF_LEVEL (!LED_ON_LEVEL)
 #define LIGHTS_ON_MINUTE (18 * 60 + 00)
@@ -261,6 +262,7 @@ static void set_lights(bool on)
     ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_PIN1, level));
     ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_PIN2, level));
     ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_PIN3, level));
+    ESP_ERROR_CHECK(gpio_set_level(BLINK_GPIO_PIN4, level));
 }
 
 void app_main(void)
@@ -277,7 +279,8 @@ void app_main(void)
 
     const gpio_config_t led_config_board = {
         .pin_bit_mask = (1ULL << BLINK_GPIO_BOARD) | (1ULL << BLINK_GPIO_PIN1) |
-                        (1ULL << BLINK_GPIO_PIN2) | (1ULL << BLINK_GPIO_PIN3),
+                        (1ULL << BLINK_GPIO_PIN2) | (1ULL << BLINK_GPIO_PIN3) |
+                        (1ULL << BLINK_GPIO_PIN4),
         .mode = GPIO_MODE_OUTPUT,
         .pull_up_en = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
