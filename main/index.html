@@ -7,7 +7,7 @@
 </style>
 <header><div class="eyebrow">Home lighting</div><h1>Christmas lights</h1><p class="muted">A little light, right on time.</p></header>
 <main>
-<section class="card"><div class="row"><h2>Controller</h2><span id="connection" class="badge">Connecting…</span></div><p id="clock" class="clock">Waiting for device…</p><small id="sync">Checking time synchronization</small><p>Lights <strong id="state">—</strong> · <span id="mode">—</span></p></section>
+<section class="card"><div class="row"><h2>Controller</h2><span id="connection" class="badge">Connecting…</span></div><p id="clock" class="clock">Waiting for device…</p><small id="sync">Checking time synchronization</small><p>Lights <strong id="state">—</strong> · <span id="mode">—</span></p><p class="muted">Firmware version: <span id="firmware-version">—</span></p></section>
 <section class="card"><h2>Daily schedule</h2><p class="muted">All times are IST (UTC+05:30). Saved on this controller.</p><form id="schedule"><div class="fields"><label>Turn ON<input id="on" type="time" required disabled></label><label>Turn OFF<input id="off" type="time" required disabled></label></div><button id="save" disabled>Save schedule</button></form><p><small>Overnight schedules are supported. Matching ON and OFF times keep lights OFF in Automatic mode. Saving does not end a manual override.</small></p></section>
 <section class="card"><h2>Manual control</h2><div class="row"><label class="switch" for="toggle">Lights ON<input id="toggle" type="checkbox" role="switch" disabled></label><button id="automatic" class="secondary" disabled>Use Automatic</button></div><p class="muted">The toggle switches to Manual mode until you choose Automatic or restart. Lights stay OFF until the first NTP synchronization.</p></section>
 <p id="message" role="status" aria-live="polite"></p>
@@ -19,6 +19,7 @@ const hhmm=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart
 const minutes=value=>{const [h,m]=value.split(':').map(Number);return h*60+m;};
 function message(text,error=false){$('message').textContent=text;$('message').className=error?'error':'';}
 function render(s){state=s;$('connection').textContent='Connected';$('clock').textContent=s.time;
+ $('firmware-version').textContent=s.firmware_version||'Unavailable';
  $('sync').textContent=s.synced?'NTP synchronized · internal clock running':'Waiting for NTP · outputs locked OFF';
  $('state').textContent=s.lights_on?'ON':'OFF';$('mode').textContent=s.manual?'Manual override':'Automatic schedule';
  if(!dirty){$('on').value=hhmm(s.on);$('off').value=hhmm(s.off);}

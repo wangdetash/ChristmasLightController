@@ -4,6 +4,7 @@
 #include <time.h>
 #include <math.h>
 #include "cJSON.h"
+#include "esp_app_desc.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "nvs.h"
@@ -76,7 +77,9 @@ static esp_err_t page_handler(httpd_req_t *req)
 
 static esp_err_t status_handler(httpd_req_t *req)
 {
-    char date[48] = "Waiting for NTP", response[256];
+    char date[48] = "Waiting for NTP", response[512];
+    cJSON *json = cJSON_CreateObject();
+    if (!json) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not read status");
     xSemaphoreTake(lock, portMAX_DELAY);
     if (synced) {
         time_t now = time(NULL);
@@ -85,11 +88,17 @@ static esp_err_t status_handler(httpd_req_t *req)
             strftime(date, sizeof(date), "%Y-%m-%d %H:%M:%S IST", &local);
         }
     }
-    snprintf(response, sizeof(response),
-             "{\"time\":\"%s\",\"synced\":%s,\"manual\":%s,\"lights_on\":%s,\"on\":%u,\"off\":%u}",
-             date, synced ? "true" : "false", manual ? "true" : "false",
-             lights_on ? "true" : "false", schedule[0], schedule[1]);
+    bool ok = cJSON_AddStringToObject(json, "time", date) &&
+              cJSON_AddBoolToObject(json, "synced", synced) &&
+              cJSON_AddBoolToObject(json, "manual", manual) &&
+              cJSON_AddBoolToObject(json, "lights_on", lights_on) &&
+              cJSON_AddNumberToObject(json, "on", schedule[0]) &&
+              cJSON_AddNumberToObject(json, "off", schedule[1]);
     xSemaphoreGive(lock);
+    ok = ok && cJSON_AddStringToObject(json, "firmware_version", esp_app_get_description()->version) &&
+         cJSON_PrintPreallocated(json, response, sizeof(response), false);
+    cJSON_Delete(json);
+    if (!ok) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not read status");
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_sendstr(req, response);
